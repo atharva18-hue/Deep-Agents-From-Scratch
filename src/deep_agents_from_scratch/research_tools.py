@@ -101,41 +101,44 @@ def process_search_results(results: dict) -> list[dict]:
     """
     processed_results = []
 
-    # Create a client for HTTP requests
-    HTTPX_CLIENT = httpx.Client()
+    # One client for all requests, with a timeout so a hung URL cannot
+    # block the agent forever; the client is closed when the block exits.
+    with httpx.Client(timeout=30.0) as http_client:
+        for result in results.get('results', []):
 
-    for result in results.get('results', []):
+            # Get url
+            url = result['url']
 
-        # Get url 
-        url = result['url']
+            # Read url — one bad URL must not kill the whole search
+            try:
+                response = http_client.get(url)
+            except httpx.RequestError:
+                response = None
 
-        # Read url
-        response = HTTPX_CLIENT.get(url)
+            if response is not None and response.status_code == 200:
+                # Convert HTML to markdown
+                raw_content = markdownify(response.text)
+                summary_obj = summarize_webpage_content(raw_content)
+            else:
+                # Use Tavily's generated summary
+                raw_content = result.get('raw_content', '')
+                summary_obj = Summary(
+                    filename="URL_error.md",
+                    summary=result.get('content', 'Error reading URL; try another search.')
+                )
 
-        if response.status_code == 200:
-            # Convert HTML to markdown
-            raw_content = markdownify(response.text)
-            summary_obj = summarize_webpage_content(raw_content)
-        else:
-            # Use Tavily's generated summary
-            raw_content = result.get('raw_content', '')
-            summary_obj = Summary(
-                filename="URL_error.md",
-                summary=result.get('content', 'Error reading URL; try another search.')
-            )
+            # uniquify file names
+            uid = base64.urlsafe_b64encode(uuid.uuid4().bytes).rstrip(b"=").decode("ascii")[:8]
+            name, ext = os.path.splitext(summary_obj.filename)
+            summary_obj.filename = f"{name}_{uid}{ext}"
 
-        # uniquify file names
-        uid = base64.urlsafe_b64encode(uuid.uuid4().bytes).rstrip(b"=").decode("ascii")[:8]
-        name, ext = os.path.splitext(summary_obj.filename)
-        summary_obj.filename = f"{name}_{uid}{ext}"
-
-        processed_results.append({
-            'url': result['url'],
-            'title': result['title'],
-            'summary': summary_obj.summary,
-            'filename': summary_obj.filename,
-            'raw_content': raw_content,
-        })
+            processed_results.append({
+                'url': result['url'],
+                'title': result['title'],
+                'summary': summary_obj.summary,
+                'filename': summary_obj.filename,
+                'raw_content': raw_content,
+            })
 
     return processed_results
 
@@ -244,3 +247,4 @@ def think_tool(reflection: str) -> str:
         Confirmation that reflection was recorded for decision-making
     """
     return f"Reflection recorded: {reflection}"
+

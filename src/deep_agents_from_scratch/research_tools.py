@@ -25,15 +25,15 @@ from deep_agents_from_scratch.state import DeepAgentState
 summarization_model = init_chat_model(model="openai:gpt-4o-mini")
 tavily_client = TavilyClient()
 
+MAX_SEARCH_RESULTS = 10
+
 class Summary(BaseModel):
     """Schema for webpage content summarization."""
     filename: str = Field(description="Name of the file to store.")
     summary: str = Field(description="Key learnings from the webpage.")
-
 def get_today_str() -> str:
     """Get current date in a human-readable format."""
     return datetime.now().strftime("%a %b %-d, %Y")
-
 def run_tavily_search(
     search_query: str, 
     max_results: int = 1, 
@@ -51,6 +51,12 @@ def run_tavily_search(
     Returns:
         Search results dictionary
     """
+    # A blank query is a wasted Tavily call that returns an API error;
+    # fail fast with a message the agent can act on.
+    if not search_query or not search_query.strip():
+        raise ValueError("search_query must not be empty")
+    # Clamp so a bad max_results cannot pull a huge result set into context.
+    max_results = max(1, min(int(max_results), MAX_SEARCH_RESULTS))
     result = tavily_client.search(
         search_query,
         max_results=max_results,
@@ -59,7 +65,6 @@ def run_tavily_search(
     )
 
     return result
-
 def summarize_webpage_content(webpage_content: str) -> Summary:
     """Summarize webpage content using the configured summarization model.
 
@@ -89,7 +94,6 @@ def summarize_webpage_content(webpage_content: str) -> Summary:
             filename="search_result.md",
             summary=webpage_content[:1000] + "..." if len(webpage_content) > 1000 else webpage_content
         )
-
 def process_search_results(results: dict) -> list[dict]:
     """Process search results by summarizing content where available.
 
@@ -106,8 +110,12 @@ def process_search_results(results: dict) -> list[dict]:
     with httpx.Client(timeout=30.0) as http_client:
         for result in results.get('results', []):
 
-            # Get url
-            url = result['url']
+            # Get url — a malformed result without one is skipped instead
+            # of raising KeyError and killing the whole batch.
+            url = result.get('url')
+            if not url:
+                continue
+            title = result.get('title') or 'Untitled'
 
             # Read url — one bad URL must not kill the whole search
             try:
@@ -133,8 +141,8 @@ def process_search_results(results: dict) -> list[dict]:
             summary_obj.filename = f"{name}_{uid}{ext}"
 
             processed_results.append({
-                'url': result['url'],
-                'title': result['title'],
+                'url': url,
+                'title': title,
                 'summary': summary_obj.summary,
                 'filename': summary_obj.filename,
                 'raw_content': raw_content,
@@ -160,7 +168,7 @@ def tavily_search(
         state: Injected agent state for file storage
         tool_call_id: Injected tool call identifier
         max_results: Maximum number of results to return (default: 1)
-        topic: Topic filter - 'general', 'news', or 'finance' (default: 'general')
+        topic: Topic filter - 'general', 'news', or 'finance' (default: "general")
 
     Returns:
         Command that saves full results to files and provides minimal summary
@@ -230,12 +238,12 @@ def think_tool(reflection: str) -> str:
     When to use:
     - After receiving search results: What key information did I find?
     - Before deciding next steps: Do I have enough to answer comprehensively?
-    - When assessing research gaps: What specific information am I still missing?
+    - When assessing research gaps: What crucial information is still missing?
     - Before concluding research: Can I provide a complete answer now?
     - How complex is the question: Have I reached the number of search limits?
 
     Reflection should address:
-    1. Analysis of current findings - What concrete information have I gathered?
+    1. Analysis of current findings - What concrete information did I gather?
     2. Gap assessment - What crucial information is still missing?
     3. Quality evaluation - Do I have sufficient evidence/examples for a good answer?
     4. Strategic decision - Should I continue searching or provide my answer?
@@ -247,4 +255,3 @@ def think_tool(reflection: str) -> str:
         Confirmation that reflection was recorded for decision-making
     """
     return f"Reflection recorded: {reflection}"
-
